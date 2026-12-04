@@ -7,9 +7,7 @@ import dev.xkmc.l2serial.util.Wrappers;
 import net.minecraft.world.entity.player.Player;
 
 import javax.annotation.Nullable;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.function.Supplier;
 
 @SerialClass
@@ -18,42 +16,47 @@ public class ConditionalData extends PlayerCapabilityTemplate<ConditionalData> {
 	@SerialField
 	public LinkedHashMap<TokenKey<?>, ConditionalToken> data = new LinkedHashMap<>();
 
+	/**
+	 * The map being ticked. New tokens are written to {@link #data} and merged back afterwards, so a
+	 * token may add another token from its own tick without a concurrent modification.
+	 */
+	private LinkedHashMap<TokenKey<?>, ConditionalToken> copy = null;
+
 	@Override
 	public void onClone(Player player, boolean isWasDeath) {
 		if (!isWasDeath) return;
-		List<TokenKey<?>> toRemove = new ArrayList<>();
-		for (var e : data.entrySet()) {
-			if (!e.getValue().retainOnDeath(player)) {
-				toRemove.add(e.getKey());
-			}
-		}
-		for (var e : toRemove)
-			data.remove(e);
+		data.entrySet().removeIf(e -> !e.getValue().retainOnDeath(player));
 	}
 
-	public <T extends ConditionalToken> T getOrCreateData(TokenKey<T> setEffect, Supplier<T> fallback) {
+	public synchronized <T extends ConditionalToken> T getOrCreateData(TokenKey<T> setEffect, Supplier<T> fallback) {
+		if (copy != null) {
+			ConditionalToken existing = copy.get(setEffect);
+			if (existing != null) return Wrappers.cast(existing);
+		}
 		return Wrappers.cast(data.computeIfAbsent(setEffect, k -> fallback.get()));
 	}
 
 	@Nullable
-	public <T extends ConditionalToken> T getData(TokenKey<T> setEffect) {
+	public synchronized <T extends ConditionalToken> T getData(TokenKey<T> setEffect) {
+		if (copy != null) {
+			ConditionalToken existing = copy.get(setEffect);
+			if (existing != null) return Wrappers.cast(existing);
+		}
 		return Wrappers.cast(data.get(setEffect));
 	}
 
 	@Override
-	public void tick(Player player) {
-		List<TokenKey<?>> toRemove = new ArrayList<>();
-		for (var e : data.entrySet()) {
-			if (e.getValue().tick(player)) {
-				toRemove.add(e.getKey());
-			}
-		}
-		for (var e : toRemove)
-			data.remove(e);
+	public synchronized void tick(Player player) {
+		copy = data;
+		data = new LinkedHashMap<>();
+		copy.entrySet().removeIf(e -> e.getValue().tick(player));
+		copy.putAll(data);
+		data = copy;
+		copy = null;
 	}
 
-	public boolean hasData(TokenKey<?> eff) {
-		return data.containsKey(eff);
+	public synchronized boolean hasData(TokenKey<?> eff) {
+		return copy != null && copy.containsKey(eff) || data.containsKey(eff);
 	}
 
 }
